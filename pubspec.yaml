@@ -41,6 +41,9 @@ dependencies:
   permission_handler: ^11.3.1
   scrollable_positioned_list: ^0.3.8
   change_app_package_name: ^1.5.0
+  # Juma va boshqa kunlarda ma'ruza tavsiya qiluvchi bildirishnomalar
+  flutter_local_notifications: ^22.3.3
+  timezone: ^0.11.2
 
 
   # The following adds the Cupertino Icons font to your application.
@@ -53,21 +56,23 @@ dev_dependencies:
 flutter_icons:
   android: true
   ios: false
-  image_path: assets/icons/asosiy.jpg
+  # Ilova ichidagi logotip bilan bir xil: to'q yashil fon, oltin halqa va masjid.
+  # Rasmlar asosiy.jpg dan yasalgan (app_icon*.png).
+  image_path: assets/icons/app_icon.png
 
-  # Android Adaptive icon (ixtiyoriy, tavsiya etiladi)
-  adaptive_icon_background: "#6200ED"     # yoki assets/icons/bg.png
-  adaptive_icon_foreground: assets/icons/asosiy.jpg
+  # Android Adaptive icon
+  adaptive_icon_background: "#06231B"
+  adaptive_icon_foreground: assets/icons/app_icon_foreground.png
 
   # Web / macOS / Windows (ixtiyoriy)
   web:
     generate: true
-    image_path: assets/icons/asosiy.jpg
-    background_color: "#ffffff"
-    theme_color: "#6200ED"
+    image_path: assets/icons/app_icon.png
+    background_color: "#06231B"
+    theme_color: "#0F4C3A"
   windows:
     generate: true
-    image_path: assets/icons/asosiy.jpg
+    image_path: assets/icons/app_icon.png
 
 
 

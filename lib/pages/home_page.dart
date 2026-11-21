@@ -9,10 +9,12 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../audio_handler/my_audio_handler.dart';
 import '../model/track.dart';
+import '../services/lecture_reminders.dart';
 import '../theme/app_theme.dart';
 import '../widgets/islamic_ornaments.dart';
 import '../widgets/now_playing_bar.dart';
@@ -34,6 +36,12 @@ class MasterGroup {
   final String name;
   final List<Track> tracks;
   MasterGroup({required this.id, required this.name, required this.tracks});
+
+  /// Nomlarning kamida yarmi raqam bilan boshlanadimi (bir marta hisoblanadi)
+  late final bool titlesNumbered =
+      tracks.isNotEmpty &&
+      tracks.where((t) => TrackTile.ownNumberOf(t.title) != null).length * 2 >=
+          tracks.length;
 }
 
 /// Katta JSON'ni fon isolate'da o'qish uchun (UI qotmasligi uchun).
@@ -76,6 +84,11 @@ class _HomePageState extends State<HomePage>
   StreamSubscription<PlaybackState>? _psSub;
   StreamSubscription<MediaItem?>? _miSub;
   StreamSubscription<List<ConnectivityResult>>? _connSub;
+  StreamSubscription<int>? _reminderTapSub;
+
+  // === Ma'ruza tavsiyalari (bildirishnoma)
+  final LectureReminders _reminders = LectureReminders.instance;
+  bool _remindersOn = true;
 
   bool isPlaying = false;
   Duration duration = Duration.zero;
@@ -131,6 +144,25 @@ class _HomePageState extends State<HomePage>
 
   bool _isOnline(List<ConnectivityResult> r) =>
       r.any((x) => x != ConnectivityResult.none);
+
+  /// Telefonda internet bor, lekin server javob bermasa — buni aniq aytamiz
+  /// ("internetni tekshiring" deyish foydalanuvchini chalg'itadi).
+  String _netErrorText(Object e) {
+    if (!_online) return 'Интернетга уланинг';
+    if (e is DioException) {
+      switch (e.type) {
+        case DioExceptionType.connectionTimeout:
+        case DioExceptionType.connectionError:
+        case DioExceptionType.receiveTimeout:
+          return 'Сервер жавоб бермаяпти, кейинроқ уриниб кўринг';
+        case DioExceptionType.badResponse:
+          return 'Сервер хатоси (${e.response?.statusCode})';
+        default:
+          break;
+      }
+    }
+    return 'Сервер билан боғланиб бўлмади, кейинроқ уриниб кўринг';
+  }
 
   void _showSnack(String text) {
     if (!mounted) return;
@@ -371,6 +403,7 @@ class _HomePageState extends State<HomePage>
       if (!mounted) return true;
       _error = null;
       _applyGroups(groups);
+      unawaited(_reminders.reschedule(_allTracks));
       return true;
     } catch (_) {
       _error = 'Сервер билан боғланиб бўлмади';
@@ -464,11 +497,11 @@ class _HomePageState extends State<HomePage>
       t.localPath = file.path;
       await audioHandler.promoteToLocalByTrackId(t.id, file.path);
       if (!silent) _showSnack('Юклаб олинди');
-    } catch (_) {
+    } catch (e) {
       try {
         if (await tmp.exists()) await tmp.delete();
       } catch (_) {}
-      if (!silent) _showSnack('Юклаб бўлмади. Интернетни текширинг');
+      if (!silent) _showSnack('Юклаб бўлмади. ${_netErrorText(e)}');
     } finally {
       _progress.remove(t.id)?.dispose();
       if (mounted) setState(() {});
@@ -516,8 +549,8 @@ class _HomePageState extends State<HomePage>
     try {
       await audioHandler.playQueue(list, startIndex: index);
       await audioHandler.play();
-    } catch (_) {
-      _showSnack('Трекни очиб бўлмади. Интернетни текширинг');
+    } catch (e) {
+      _showSnack('Трекни очиб бўлмади. ${_netErrorText(e)}');
     }
     _prefetchNext();
   }
@@ -749,10 +782,15 @@ class _HomePageState extends State<HomePage>
     } catch (_) {}
     _connSub = Connectivity().onConnectivityChanged.listen(_onConnChanged);
 
+    // Bildirishnoma bosilib ochilganmi?
+    final launchTrackId = await _reminders.init();
+    _remindersOn = await _reminders.isEnabled();
+    _reminderTapSub = _reminders.taps.listen(_openTrackById);
+
     if (cached != null) {
       _groups = cached;
       _finishLoading();
-      await _restorePlaybackState();
+      await _startPlaybackOrOpen(launchTrackId);
       // 2) Keyin fonda serverdan yangilaymiz
       if (_online) unawaited(_refreshFromApi());
     } else {
@@ -763,8 +801,60 @@ class _HomePageState extends State<HomePage>
         _error = 'Интернет йўқ ва ҳали ҳеч нарса юклаб олинмаган';
       }
       _finishLoading();
+      await _startPlaybackOrOpen(launchTrackId);
+    }
+    unawaited(_reminders.reschedule(_allTracks));
+  }
+
+  Future<void> _startPlaybackOrOpen(int? launchTrackId) async {
+    if (launchTrackId != null && _findTrack(launchTrackId) != null) {
+      await _openTrackById(launchTrackId);
+    } else {
       await _restorePlaybackState();
     }
+  }
+
+  List<Track> get _allTracks => [for (final g in _groups) ...g.tracks];
+
+  ({int tab, int index})? _findTrack(int trackId) {
+    for (var tab = 0; tab < _groups.length; tab++) {
+      final i = _groups[tab].tracks.indexWhere((t) => t.id == trackId);
+      if (i != -1) return (tab: tab, index: i);
+    }
+    return null;
+  }
+
+  /// Tavsiya bildirishnomasi bosilganda: trekni ro'yxatda ko'rsatib, ijro etamiz.
+  Future<void> _openTrackById(int trackId) async {
+    final pos = _findTrack(trackId);
+    if (pos == null || !mounted) return;
+    if (_tabCtrl != null && _tabCtrl!.index != pos.tab) {
+      _tabCtrl!.animateTo(pos.tab);
+    }
+    _jumpToIndex(pos.tab, pos.index);
+    if (trackId == _currentTrackId && pos.tab == _playingTab) {
+      if (!isPlaying) await audioHandler.play();
+    } else {
+      await _onItemTap(pos.tab, pos.index);
+    }
+  }
+
+  Future<void> _toggleReminders() async {
+    final on = !_remindersOn;
+    if (on && await Permission.notification.isDenied) {
+      final st = await Permission.notification.request();
+      if (!st.isGranted) {
+        _showSnack('Билдиришномаларга рухсат берилмаган');
+        return;
+      }
+    }
+    setState(() => _remindersOn = on);
+    await _reminders.setEnabled(on, _allTracks);
+    _showSnack(
+      on
+          ? 'Маъруза тавсиялари ёқилди: жума куни ва ҳар 2–3 кунда'
+          : 'Маъруза тавсиялари ўчирилди',
+    );
   }
 
   void _finishLoading() {
@@ -805,6 +895,7 @@ class _HomePageState extends State<HomePage>
     _psSub?.cancel();
     _miSub?.cancel();
     _connSub?.cancel();
+    _reminderTapSub?.cancel();
     _titleVN.dispose();
     _playingVN.dispose();
     for (final p in _progress.values) {
@@ -849,6 +940,7 @@ class _HomePageState extends State<HomePage>
           isCurrent: i == playingIdx,
           isPlaying: isPlaying,
           progress: _progress[t.id],
+          listIsNumbered: _groups[tab].titlesNumbered,
           onTap: () => _onItemTap(tab, i),
           onDownload: () => _downloadTrack(t),
         );
@@ -879,6 +971,32 @@ class _HomePageState extends State<HomePage>
               child: Icon(Icons.wifi_off_rounded, color: AppColors.goldLight),
             ),
           ),
+        // Bosish — yoqish/o'chirish, uzoq bosish — hozir namunasini ko'rsatish
+        // (Tooltip ishlatilmaydi — u uzoq bosishni o'ziga olib qo'yadi)
+        Semantics(
+          button: true,
+          label:
+              _remindersOn
+                  ? 'Маъруза тавсиялари ёқилган'
+                  : 'Маъруза тавсиялари ўчирилган',
+          child: InkResponse(
+            onTap: _toggleReminders,
+            onLongPress: () async {
+              await _reminders.showPreview(_allTracks);
+              _showSnack('Намуна билдиришнома юборилди');
+            },
+            radius: 22,
+            child: SizedBox.square(
+              dimension: 44,
+              child: Icon(
+                _remindersOn
+                    ? Icons.notifications_active_outlined
+                    : Icons.notifications_off_outlined,
+                color: AppColors.goldLight,
+              ),
+            ),
+          ),
+        ),
         IconButton(
           tooltip: 'Машина режими',
           onPressed: _openCarMode,

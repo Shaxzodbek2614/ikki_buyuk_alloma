@@ -23,6 +23,7 @@ class TrackTile extends StatelessWidget {
     required this.onTap,
     required this.onDownload,
     this.progress,
+    this.listIsNumbered = false,
   });
 
   final Track track;
@@ -34,6 +35,18 @@ class TrackTile extends StatelessWidget {
 
   /// Yuklab olish jarayoni (0..1). null bo'lsa — yuklanmayapti.
   final ValueListenable<double>? progress;
+
+  /// Ro'yxatdagi nomlarning ko'pchiligida o'z raqami bor. Bunda raqamsiz
+  /// trekka (masalan, kirish so'zi) tartib raqami emas, belgi qo'yiladi —
+  /// aks holda raqamlar takrorlanib qoladi.
+  final bool listIsNumbered;
+
+  /// Nom boshidagi raqam ("8. Мулла..." -> 8). Yo'q bo'lsa null.
+  static int? ownNumberOf(String title) {
+    final m = _leadingNumber.firstMatch(title);
+    if (m == null || title.substring(m.end).trim().isEmpty) return null;
+    return int.tryParse(m.group(1)!);
+  }
 
   static const double _outerV = 4;
   static const double _innerV = 10;
@@ -56,9 +69,22 @@ class TrackTile extends StatelessWidget {
     side: const BorderSide(color: AppColors.gold, width: 1.5),
   );
 
+  // "8. Мулла..." / "9.Қўшничилик" / "12) ..." — nom boshidagi raqam
+  static final _leadingNumber = RegExp(r'^\s*(\d{1,4})\s*[.)\-–—:]\s*');
+
   @override
   Widget build(BuildContext context) {
     final shape = isCurrent ? _activeShape : _shape;
+    // Nomda o'z raqami bo'lsa — yulduzda o'sha raqam, nomda esa takrorlanmaydi
+    final own = ownNumberOf(track.title);
+    final title =
+        own == null
+            ? track.title
+            : track.title.substring(
+              _leadingNumber.firstMatch(track.title)!.end,
+            );
+    // Raqamlangan ro'yxatdagi raqamsiz trek (boshidagi kirish audio) — belgi
+    final int? badge = own ?? (listIsNumbered ? null : number);
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: _outerV),
       child: Material(
@@ -83,10 +109,16 @@ class TrackTile extends StatelessWidget {
                             size: 20,
                             color: AppColors.goldLight,
                           )
+                          : badge == null
+                          ? const Icon(
+                            Icons.menu_book_rounded,
+                            size: 18,
+                            color: AppColors.emerald,
+                          )
                           : Text(
-                            '$number',
+                            '$badge',
                             style: TextStyle(
-                              fontSize: number > 99 ? 11 : 13,
+                              fontSize: badge > 99 ? 11 : 13,
                               fontWeight: FontWeight.w700,
                               color: AppColors.emerald,
                             ),
@@ -99,7 +131,7 @@ class TrackTile extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        track.title,
+                        title,
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style:

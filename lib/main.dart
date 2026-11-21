@@ -15,7 +15,7 @@ Future<MyAudioHandler> initAudioService() async {
     config: const AudioServiceConfig(
       androidNotificationChannelId: 'uz.aloma.player.channel.audio',
       androidNotificationChannelName: 'Music playback',
-      androidNotificationIcon: 'mipmap/ic_launcher',
+      androidNotificationIcon: 'drawable/ic_notification',
       androidNotificationOngoing: false,
       androidStopForegroundOnPause: false,
       preloadArtwork: true,
