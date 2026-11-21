@@ -90,10 +90,10 @@ flutter:
   uses-material-design: true
 
   # To add assets to your application, add an assets section, like this:
+  # assets/audios/ (12 MB) va assets/images/img.png kodda ishlatilmaydi —
+  # APK hajmini oshirmasligi uchun bundle'dan olib tashlandi (fayllar joyida).
   assets:
-    - assets/audios/
     - assets/icons/wheel.png
-    - assets/images/img.png
     - assets/icons/asosiy.jpg
   #   - images/a_dot_ham.jpeg
 

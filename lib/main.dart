@@ -1,9 +1,12 @@
 // lib/main.dart
-import 'package:flutter/material.dart';
 import 'package:audio_service/audio_service.dart';
+import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
+
 import 'audio_handler/my_audio_handler.dart';
 import 'pages/home_page.dart';
+import 'theme/app_theme.dart';
+import 'widgets/splash_view.dart';
 
 // Config: assertga mos
 Future<MyAudioHandler> initAudioService() async {
@@ -20,14 +23,24 @@ Future<MyAudioHandler> initAudioService() async {
   );
 }
 
-void main() async {
+Future<void> _askNotificationPermission() async {
+  try {
+    if (await Permission.notification.isDenied) {
+      await Permission.notification.request();
+    }
+  } catch (_) {}
+}
+
+void main() {
   WidgetsFlutterBinding.ensureInitialized();
   // ❶ Faqat bir marta yaratiladi:
   final handlerFuture = initAudioService();
-  if (await Permission.notification.isDenied) {
-    await Permission.notification.request();
-  }
   runApp(MyApp(audioHandlerFuture: handlerFuture));
+  // Ruxsat so'rovi endi birinchi kadrni to'xtatib turmaydi
+  // (avval foydalanuvchi javob bermaguncha ilova ochilmasdi).
+  WidgetsBinding.instance.addPostFrameCallback(
+    (_) => _askNotificationPermission(),
+  );
 }
 
 class MyApp extends StatefulWidget {
@@ -45,19 +58,18 @@ class _MyAppState extends State<MyApp> {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
+      title: 'Икки буюк Аллома',
       debugShowCheckedModeBanner: false,
+      theme: AppTheme.light,
       home: FutureBuilder<MyAudioHandler>(
         future: _future,
         builder: (context, snap) {
           if (snap.connectionState != ConnectionState.done) {
-            return const Scaffold(body: Center(child: CircularProgressIndicator()));
+            return const SplashView();
           }
           if (snap.hasError) {
-            return Scaffold(
-              body: Center(child: Padding(
-                padding: const EdgeInsets.all(24),
-                child: Text('Ishga tushirishda xatolik:\n${snap.error}'),
-              )),
+            return SplashView(
+              message: 'Ишга туширишда хатолик:\n${snap.error}',
             );
           }
           return HomePage(audioHandler: snap.data!);

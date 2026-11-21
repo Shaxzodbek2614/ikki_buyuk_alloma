@@ -1,42 +1,32 @@
 import 'dart:async';
+
 import 'package:audio_service/audio_service.dart';
 import 'package:audio_session/audio_session.dart';
-import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
 
 import '../model/track.dart' show Track;
 
 class MyAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
-  final _player = AudioPlayer();
-  final _items = <MediaItem>[];
-  ConcatenatingAudioSource? _playlist;
-
-  // Subscriptions (tozalash uchun)
-  StreamSubscription<PlayerState>? _playerStateSub;
-  StreamSubscription<PlaybackEvent>? _playbackEventSub;
-  StreamSubscription<SequenceState?>? _sequenceStateSub;
+  final AudioPlayer _player = AudioPlayer();
+  final List<MediaItem> _items = <MediaItem>[];
+  bool _sessionConfigured = false;
 
   MyAudioHandler() {
-    _wirePlayerToHandler();
-    _attachDebugLogs();
-  }
-
-  // Ixtiyoriy: debug loglar
-  void _attachDebugLogs() {
-    _playerStateSub = _player.playerStateStream.listen((st) {
-      debugPrint('DBG playerState: playing=${st.playing} proc=${st.processingState}');
-    });
-    _playbackEventSub = _player.playbackEventStream.listen((ev) {
-      debugPrint('DBG event: proc=${ev.processingState} pos=${ev.updatePosition} '
-          'buff=${ev.bufferedPosition} idx=${ev.currentIndex}');
-    });
+    _player.playbackEventStream.listen(
+      _onPlaybackEvent,
+      // Masalan, internet yo'qligida yuklash xatosi — ilovani yiqitmasin
+      onError: (Object _, StackTrace __) => _broadcastState(),
+    );
+    _player.playingStream.listen((_) => _broadcastState());
+    _player.currentIndexStream.listen(_onIndexChanged);
   }
 
   // Track -> MediaItem
   MediaItem _toItem(Track t) {
-    final uri = (t.localPath != null && t.localPath!.isNotEmpty)
-        ? Uri.file(t.localPath!).toString()
-        : (t.url ?? '');
+    final uri =
+        (t.localPath != null && t.localPath!.isNotEmpty)
+            ? Uri.file(t.localPath!).toString()
+            : (t.url ?? '');
     return MediaItem(
       id: uri,
       title: t.title,
@@ -50,76 +40,72 @@ class MyAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     );
   }
 
-  Future<void> _configureSession() async {
+  Future<void> _ensureSession() async {
+    if (_sessionConfigured) return;
     final session = await AudioSession.instance;
     await session.configure(const AudioSessionConfiguration.music());
+    _sessionConfigured = true;
   }
 
-  Future<void> _setSource(
-      List<MediaItem> items, {
-        int initialIndex = 0,
-        Duration? initialPosition,
-      }) async {
-    await _configureSession();
-
-    // Oldingi playlist bilan to‘qnashmasin
-    await _player.stop();
-    _playlist = ConcatenatingAudioSource(
-      children: items.map((m) => AudioSource.uri(Uri.parse(m.id))).toList(),
-    );
-
-    await _player.setAudioSource(
-      _playlist!,
-      initialIndex: initialIndex,
-      initialPosition: initialPosition ?? Duration.zero,
-    );
-
-    if (items.isNotEmpty) {
-      final idx = _player.currentIndex ?? initialIndex;
-      if (idx >= 0 && idx < items.length) {
-        mediaItem.add(items[idx]);
-      } else {
-        mediaItem.add(items[initialIndex]);
+  bool _isSameQueue(List<MediaItem> other) {
+    if (other.length != _items.length) return false;
+    for (var i = 0; i < other.length; i++) {
+      if (other[i].extras?['trackId'] != _items[i].extras?['trackId']) {
+        return false;
       }
     }
+    return true;
   }
 
-  /// Navbatni o‘rnatish. `autoplay=false` bo‘lsa avtomatik ijro qilmaydi.
+  /// Navbatni o'rnatish. Navbat o'zgarmagan bo'lsa (o'sha ustozning
+  /// ro'yxati) manba qayta yuklanmaydi — faqat kerakli trekka o'tiladi.
   Future<void> playQueue(
-      List<Track> tracks, {
-        int startIndex = 0,
-        Duration? startPosition,
-        bool autoplay = false,
-      }) async {
-    _items
-      ..clear()
-      ..addAll(tracks.map(_toItem));
-    queue.add(_items); // media notification queue
+    List<Track> tracks, {
+    int startIndex = 0,
+    Duration? startPosition,
+    bool autoplay = false,
+  }) async {
+    final newItems = tracks.map(_toItem).toList();
 
-    await _setSource(
-      _items,
-      initialIndex: startIndex,
-      initialPosition: startPosition,
-    );
+    // idle = to'xtatilgan yoki xato bilan tugagan — bunda manbani qayta yuklaymiz
+    if (_isSameQueue(newItems) &&
+        _player.audioSources.length == newItems.length &&
+        _player.processingState != ProcessingState.idle) {
+      await _player.seek(startPosition ?? Duration.zero, index: startIndex);
+    } else {
+      _items
+        ..clear()
+        ..addAll(newItems);
+      queue.add(List.unmodifiable(_items));
 
-    if (autoplay) {
-      await play();
+      await _ensureSession();
+      await _player.setAudioSources(
+        [for (final m in _items) AudioSource.uri(Uri.parse(m.id))],
+        initialIndex: startIndex,
+        initialPosition: startPosition ?? Duration.zero,
+      );
     }
+
+    if (startIndex >= 0 && startIndex < _items.length) {
+      mediaItem.add(_items[startIndex]);
+    }
+    if (autoplay) await play();
   }
 
   // ---------- BaseAudioHandler overrides ----------
   @override
   Future<void> play() async {
-    if (_player.sequence == null || _player.sequence!.isEmpty) return;
-
+    if (_player.audioSources.isEmpty) return;
+    await _ensureSession();
     final session = await AudioSession.instance;
     await session.setActive(true);
 
     if (_player.processingState == ProcessingState.completed) {
-      final idx = _player.currentIndex ?? 0;
-      await _player.seek(Duration.zero, index: idx);
+      await _player.seek(Duration.zero, index: _player.currentIndex ?? 0);
     }
-    await _player.play();
+    // just_audio'da play() Future'i pauza bo'lgunga qadar tugamaydi —
+    // shuning uchun kutmaymiz, aks holda chaqiruvchi kod "osilib" qoladi.
+    unawaited(_player.play().catchError((Object _) {}));
   }
 
   @override
@@ -131,23 +117,11 @@ class MyAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
 
   @override
   Future<void> stop() async {
-    // Tozalash (onClose o‘rniga)
-    try { await _player.stop(); } catch (_) {}
-    try { await _playerStateSub?.cancel(); } catch (_) {}
-    try { await _playbackEventSub?.cancel(); } catch (_) {}
-    try { await _sequenceStateSub?.cancel(); } catch (_) {}
-    try { await _player.dispose(); } catch (_) {}
-
-    return super.stop();
-  }
-
-  @override
-  Future<void> playPause() async {
-    if (_player.playing) {
-      await pause();
-    } else {
-      await play();
-    }
+    // Pleyerni dispose QILMAYMIZ: avval bildirishnomadagi "stop" dan keyin
+    // pleyer butunlay ishlamay qolardi. stop() resurslarni bo'shatadi,
+    // navbat saqlanadi va keyin play() bilan davom etish mumkin.
+    await _player.stop();
+    await super.stop();
   }
 
   @override
@@ -159,55 +133,64 @@ class MyAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   @override
   Future<void> skipToPrevious() => _player.seekToPrevious();
 
-  void _wirePlayerToHandler() {
-    _playbackEventSub ??= _player.playbackEventStream.listen((event) {
-      final playing = _player.playing;
+  @override
+  Future<void> skipToQueueItem(int index) async {
+    if (index < 0 || index >= _items.length) return;
+    await _player.seek(Duration.zero, index: index);
+  }
 
-      final controls = playing
-          ? const <MediaControl>[
-        MediaControl.pause,
-        MediaControl.skipToPrevious,
-        MediaControl.skipToNext,
-        MediaControl.stop,
-      ]
-          : const <MediaControl>[
-        MediaControl.play,
-        MediaControl.skipToPrevious,
-        MediaControl.skipToNext,
-        MediaControl.stop,
-      ];
-
-      playbackState.add(
-        PlaybackState(
-          controls: controls,
-          androidCompactActionIndices: const [0, 1, 2],
-          processingState: _mapProcessingState(event.processingState),
-          updatePosition: event.updatePosition,
-          bufferedPosition: event.bufferedPosition,
-          queueIndex: event.currentIndex ?? _player.currentIndex,
-          speed: _player.speed,
-          systemActions: const {
-            MediaAction.play,
-            MediaAction.pause,
-            MediaAction.playPause,
-            MediaAction.seek,
-            MediaAction.seekForward,
-            MediaAction.seekBackward,
-            MediaAction.skipToPrevious,
-            MediaAction.skipToNext,
-            MediaAction.stop,
-          },
-          playing: playing,
-        ),
-      );
-    });
-
-    _sequenceStateSub ??= _player.sequenceStateStream.listen((seq) {
-      final idx = _player.currentIndex;
-      if (idx != null && idx >= 0 && idx < _items.length) {
-        mediaItem.add(_items[idx]);
+  // ---------- Holatni tarqatish ----------
+  void _onPlaybackEvent(PlaybackEvent event) {
+    // Pleyer aniqlagan haqiqiy davomiylikni MediaItem ga yozamiz
+    // (bildirishnomadagi va ilovadagi slayder uchun).
+    final idx = event.currentIndex;
+    final d = event.duration;
+    if (d != null && idx != null && idx >= 0 && idx < _items.length) {
+      final item = _items[idx];
+      if (item.duration != d) {
+        _items[idx] = item.copyWith(duration: d);
+        if (_player.currentIndex == idx) mediaItem.add(_items[idx]);
       }
-    });
+    }
+    _broadcastState();
+  }
+
+  void _onIndexChanged(int? idx) {
+    if (idx != null && idx >= 0 && idx < _items.length) {
+      mediaItem.add(_items[idx]);
+    }
+  }
+
+  void _broadcastState() {
+    final playing = _player.playing;
+    playbackState.add(
+      playbackState.value.copyWith(
+        controls: [
+          MediaControl.skipToPrevious,
+          if (playing) MediaControl.pause else MediaControl.play,
+          MediaControl.skipToNext,
+          MediaControl.stop,
+        ],
+        androidCompactActionIndices: const [0, 1, 2],
+        systemActions: const {
+          MediaAction.play,
+          MediaAction.pause,
+          MediaAction.playPause,
+          MediaAction.seek,
+          MediaAction.seekForward,
+          MediaAction.seekBackward,
+          MediaAction.skipToPrevious,
+          MediaAction.skipToNext,
+          MediaAction.stop,
+        },
+        processingState: _mapProcessingState(_player.processingState),
+        playing: playing,
+        updatePosition: _player.position,
+        bufferedPosition: _player.bufferedPosition,
+        speed: _player.speed,
+        queueIndex: _player.currentIndex,
+      ),
+    );
   }
 
   AudioProcessingState _mapProcessingState(ProcessingState s) {
@@ -225,33 +208,30 @@ class MyAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     }
   }
 
-  /// Track yuklab bo‘lingach, queue dagi mos elementni file URI ga ko‘tarish
+  /// Track yuklab bo'lingach, navbatdagi mos elementni fayl URI ga almashtirish.
   Future<void> promoteToLocalByTrackId(int trackId, String filePath) async {
-    final i = _items.indexWhere(
-          (m) => (m.extras?['trackId'] as int?) == trackId,
-    );
-    if (i == -1 || _playlist == null) return;
+    final i = _items.indexWhere((m) => m.extras?['trackId'] == trackId);
+    if (i == -1) return;
 
     final fileUri = Uri.file(filePath).toString();
     if (_items[i].id == fileUri) return;
 
-    final updated = _items[i].copyWith(
+    _items[i] = _items[i].copyWith(
       id: fileUri,
-      extras: {
-        ...?_items[i].extras,
-        'local': true,
-      },
+      extras: {...?_items[i].extras, 'local': true},
     );
-    _items[i] = updated;
-    queue.add(_items);
+    queue.add(List.unmodifiable(_items));
 
-    // Playlist ichida ham almashtiramiz
-    await _playlist!.removeAt(i);
-    await _playlist!.insert(i, AudioSource.uri(Uri.file(filePath)));
+    // Hozir ijro etilayotgan trekni almashtirmaymiz — aks holda ijro uzilib,
+    // keyingi trekka o'tib ketardi. Keyingi safar navbat tuzilganda fayl ishlatiladi.
+    if (i == _player.currentIndex || i >= _player.audioSources.length) return;
+
+    try {
+      await _player.removeAudioSourceAt(i);
+      await _player.insertAudioSource(i, AudioSource.uri(Uri.file(filePath)));
+    } catch (_) {}
   }
 
-  // Ixtiyoriy: UI uchun oqimlar
+  // UI uchun oqim (umumiy BehaviorSubject — qayta yaratilmaydi)
   Stream<Duration> get positionStream => _player.positionStream;
-  Stream<Duration?> get durationStream => _player.durationStream;
-  Stream<Duration> get bufferedPositionStream => _player.bufferedPositionStream;
 }
