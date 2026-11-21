@@ -14,6 +14,11 @@ val keystorePropertiesFile = rootProject.file("key.properties")
 val hasReleaseKey = keystorePropertiesFile.exists()
 if (hasReleaseKey) {
     keystoreProperties.load(FileInputStream(keystorePropertiesFile))
+} else {
+    logger.warn(
+        "⚠️ android/key.properties topilmadi — release DEBUG kalit bilan imzolanadi. " +
+            "Bunday AAB'ni Play Market qabul qilmaydi."
+    )
 }
 
 android {
@@ -36,8 +41,9 @@ android {
         applicationId = "uz.shaxzodbek.ikki_buyuk_alloma"
         minSdk = flutter.minSdkVersion
         targetSdk = 36
-        versionCode = 4
-        versionName = "1.0.1"
+        // Versiya pubspec.yaml dagi `version: 1.1.0+5` dan olinadi
+        versionCode = flutter.versionCode
+        versionName = flutter.versionName
     }
 
     signingConfigs {
