@@ -59,8 +59,14 @@ android {
 
     buildTypes {
         getByName("release") {
-            isMinifyEnabled = false
-            isShrinkResources = false
+            // R8: kod qisqartiriladi va obfuskatsiya qilinadi (Play "Optimizing DEX
+            // code" talabi). Plaginlar uchun qoidalar — proguard-rules.pro da.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
             signingConfig =
                 if (hasReleaseKey) signingConfigs.getByName("release")
                 else signingConfigs.getByName("debug")

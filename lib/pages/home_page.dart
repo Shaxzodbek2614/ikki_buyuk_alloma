@@ -54,7 +54,12 @@ class _HomePageState extends State<HomePage>
   MyAudioHandler get audioHandler => widget.audioHandler;
 
   // === API
-  static const String apiUrl = 'http://138.197.209.42/api/audios/';
+  // Build paytida almashtirish mumkin (masalan, server ko'chsa yoki sinov uchun):
+  //   flutter build appbundle --dart-define=API_URL=https://.../api/audios/
+  static const String apiUrl = String.fromEnvironment(
+    'API_URL',
+    defaultValue: 'http://138.197.209.42/api/audios/',
+  );
   final Dio _dio = Dio(
     BaseOptions(connectTimeout: const Duration(seconds: 15)),
   );
@@ -73,6 +78,7 @@ class _HomePageState extends State<HomePage>
 
   // === UI / Net
   bool _loaded = false;
+  bool _refreshing = false; // serverdan yangilanmoqda
   bool _online = true;
   String? _error;
 
@@ -379,6 +385,9 @@ class _HomePageState extends State<HomePage>
 
   /// Serverdan yangilash. Muvaffaqiyatli bo'lsa ro'yxat almashtiriladi.
   Future<bool> _refreshFromApi() async {
+    if (_refreshing) return false;
+    _refreshing = true;
+    if (mounted && _loaded) setState(() {});
     try {
       final res = await _dio.get<dynamic>(
         apiUrl,
@@ -408,6 +417,9 @@ class _HomePageState extends State<HomePage>
     } catch (_) {
       _error = 'Сервер билан боғланиб бўлмади';
       return false;
+    } finally {
+      _refreshing = false;
+      if (mounted && _loaded) setState(() {});
     }
   }
 
@@ -1061,7 +1073,14 @@ class _HomePageState extends State<HomePage>
     final tabCount = _groups.length;
 
     Widget body;
-    if (tabCount == 0) {
+    if (tabCount == 0 && _refreshing) {
+      body = const Center(
+        child: SizedBox.square(
+          dimension: 28,
+          child: CircularProgressIndicator(strokeWidth: 2.5),
+        ),
+      );
+    } else if (tabCount == 0) {
       body = _EmptyState(
         icon: _online ? Icons.cloud_off_rounded : Icons.wifi_off_rounded,
         text: _error ?? 'Треклар топилмади',
